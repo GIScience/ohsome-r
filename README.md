@@ -1,614 +1,420 @@
 
 <!-- README.md is generated from README.Rmd. Please edit that file -->
 
-# ohsome: An R package to interact with the ohsome API for OpenStreetMap history data aggregation and extraction
+# ohsome R package (retired)
 
 <!-- badges: start -->
 
 [![LICENSE](https://img.shields.io/github/license/GIScience/ohsome-r)](https://github.com/GIScience/ohsome-r/blob/main/LICENSE.md)
 [![status:
-active](https://github.com/GIScience/badges/raw/master/status/active.svg)](https://github.com/GIScience/badges#active)
-![CRAN status](https://www.r-pkg.org/badges/version-ago/ohsome)
+archive](https://github.com/GIScience/badges/raw/master/status/archive.svg)](https://github.com/GIScience/badges#archive)
 <!-- badges: end -->
 
-This ohsome R package grants access to the power of the
-<a href="https://api.ohsome.org" target="blank">ohsome API</a> from R.
-ohsome lets you analyze the rich data source of the
-<a href="https://www.openstreetmap.org/"
-target="blank">OpenStreetMap</a> (OSM) history. It aims to leverage the
-tools of the <a href="https://github.com/GIScience/oshdb"
-target="blank">OpenStreetMap History Database</a> (OSHDB).
+## Status
 
-With ohsome, you can …
+**The ohsome R package is retired and no longer maintained.** It has
+been archived on <a href="https://CRAN.R-project.org/package=ohsome"
+target="blank">CRAN</a>.
 
-- Get **aggregated statistics** on the evolution of OpenStreetMap
-  elements and specify your own temporal, spatial and/or thematic
-  filters. The data aggregation endpoint allows you to access functions,
-  e.g., to calculate the area of buildings or the length of streets at
-  any given timestamp.
+The last release of the package, ohsome 0.2.2, was a client for version
+1 of the
+<a href="https://docs.ohsome.org/ohsome-api/v2/" target="blank">ohsome
+API</a>. Version 1 of the ohsome API is shut down on November 30, 2026,
+so installing ohsome 0.2.2 from the CRAN archive or from this repository
+will not give you a working client.
 
-- Retrieve the **geometry** of the historical OpenStreetMap data, e.g.,
-  to visualize the evolution of certain OpenStreetMap elements over
-  time. You can get the geometries for specific points in time or all
-  changes within a timespan (full-history).
+The ohsome API itself remains available in version 2. It is easy to use
+directly from R with
+<a href="https://httr2.r-lib.org" target="blank">httr2</a>,
+<a href="https://r-spatial.github.io/sf/" target="blank">sf</a> and
+<a href="https://arrow.apache.org/docs/r/" target="blank">arrow</a>.
+This README shows how to do so: it translates the examples of the ohsome
+package into plain R code. For details on the API, see the
+<a href="https://docs.ohsome.org/ohsome-api/v2/" target="blank">ohsome
+API documentation</a> and its
+<a href="https://docs.ohsome.org/ohsome-api/v2/migration_guide.html"
+target="blank">migration guide</a> from version 1.
 
-## Installation
+## Setup
 
-You can install ohsome from
-<a href="https://CRAN.R-project.org/package=ohsome"
-target="blank">CRAN</a> or from
-<a href="https://github.com/GIScience/ohsome-r"
-target="blank">GitHub</a>:
+The examples use the following packages:
 
 ``` r
-install.packages("ohsome")
-remotes::install_github("GIScience/ohsome-r", ref = "main")
+install.packages(c(
+    "httr2", "sf", "arrow", "dplyr", "tidyr", "ggplot2",
+    "mapview", "nominatimlite"
+))
 ```
 
-## Getting started
+Requests to the statistics and extraction endpoints of the ohsome API
+require an API key. You can get an API key for free by
+<a href="https://account.heigit.org/signup" target="blank">signing
+up</a>. To keep the key out of your scripts, add it to your `.Renviron`
+file (e.g. open it with `usethis::edit_r_environ()`) and restart R:
 
-Upon attaching the ohsome package, a metadata request is sent to the
-ohsome API. The package message provides some essential metadata
-information, such as the current temporal extent of the underlying
-OSHDB:
+    OHSOME_API_KEY=<your-api-key>
 
-``` r
-library(ohsome)
-#> Data: © OpenStreetMap contributors https://ohsome.org/copyrights
-#> ohsome API version: 1.9.1
-#> Temporal extent: 2007-10-08T00:00:00Z to 2023-08-10T20:00Z
-```
+## Helper functions
 
-The metadata is stored in `ohsome_metadata`. You can print it to the
-console to get more details.
+The following functions are all you need to send requests to the ohsome
+API and to read their responses. Copy them into your own scripts.
 
-You can create any ohsome API query using the generic `ohsome_query()`
-function. It takes the endpoint path and any query parameters as inputs.
-For information on all available endpoints with their parameters,
-consult the
-<a href="https://docs.ohsome.org/ohsome-api/stable/endpoints.html"
-target="blank">ohsome API documentation</a> or print `ohsome_endpoints`
-to the console.
-
-However, this ohsome R package provides specific wrapper functions for
-queries to all available endpoints.
-
-### OSM elements
-
-#### Aggregating OSM elements
-
-The <a
-href="https://docs.ohsome.org/ohsome-api/stable/endpoints.html#elements-aggregation"
-target="blank">elements aggregation endpoints</a> of the ohsome API
-allow querying for the aggregated amount, length, area or perimeter of
-OpenStreetMap elements with given properties, within given boundaries
-and at given points in time.
-
-Let us create a query for the total amount of breweries on OSM in the
-region of Franconia. The first argument to `ohsome_elements_count()` is
-the `sf` object `franconia` that is included in the
-<a href="https://r-spatial.github.io/mapview/"
-target="blank">mapview</a> package and contains boundary polygons of the
-37 districts of the region:
+`ohsome_request()` sends a request to an endpoint of the ohsome API with
+the API key and the query parameters as a JSON body. The ohsome API
+limits the number of requests per minute, so the request is retried
+after a minute if the limit is exceeded (HTTP 429):
 
 ``` r
+library(httr2)
+library(dplyr)
+library(ggplot2)
 library(mapview)
 
-q <- ohsome_elements_count(franconia, filter = "craft=brewery")
+# the default CartoDB basemaps require an API key
+mapviewOptions(basemaps = "OpenStreetMap")
+
+ohsome_request <- function(endpoint, body, path = NULL) {
+    request("https://api.heigit.org/ohsome-api/v2") |>
+        req_url_path_append(endpoint) |>
+        req_headers(
+            Authorization = Sys.getenv("OHSOME_API_KEY"),
+            .redact = "Authorization"
+        ) |>
+        req_body_json(body, auto_unbox = TRUE) |>
+        req_retry(
+            max_tries = 3,
+            is_transient = \(resp) resp_status(resp) %in% c(429, 503),
+            after = \(resp) if (resp_status(resp) == 429) 60 else NA
+        ) |>
+        req_error(body = \(resp) resp_body_string(resp)) |>
+        req_perform(path = path)
+}
+
+# The ohsome API returns timestamps as ISO 8601 strings in UTC
+parse_time <- function(x) {
+    as.POSIXct(x, format = "%Y-%m-%dT%H:%M:%OSZ", tz = "UTC")
+}
 ```
 
-The resulting `ohsome_query` object can be sent to the ohsome API with
-`ohsome_post()`. By default, `ohsome_post()` returns the parsed API
-response. In this case, this is a simple `data.frame` of only one row.
+The extraction endpoints return
+<a href="https://geoparquet.org/" target="blank">GeoParquet</a> files.
+`ohsome_extract()` downloads such a file and converts it into an `sf`
+object, with the OSM tags as named character vectors in a list column:
 
 ``` r
-ohsome_post(q, strict = FALSE)
-#> Warning: The time parameter is not defined and defaults to the latest available timestamp within the underlying OSHDB.
-#> You can use set_time() to set the time parameter.
-#>             timestamp value
-#> 1 2023-08-10 20:00:00   180
+ohsome_extract <- function(endpoint, body) {
+    path <- tempfile(fileext = ".parquet")
+    ohsome_request(endpoint, body, path = path)
+
+    tbl <- arrow::read_parquet(path, as_data_frame = FALSE)
+
+    # convert 64-bit integers such as OSM IDs to double instead of integer64
+    for (name in names(tbl)) {
+        if (tbl$schema[[name]]$type$ToString() == "int64") {
+            tbl[[name]] <- tbl[[name]]$cast(arrow::float64())
+        }
+    }
+
+    df <- as.data.frame(tbl)
+
+    # tags are stored as lists of key-value pairs
+    for (name in intersect(c("tags", "tags_before", "changeset_tags"), names(df))) {
+        df[[name]] <- lapply(df[[name]], \(t) setNames(as.character(t$value), t$key))
+    }
+
+    # drop nested bbox column, which is redundant with sf::st_bbox()
+    df$bbox <- NULL
+
+    geometry <- sf::st_as_sfc(
+        structure(lapply(df$geom, as.raw), class = "WKB"),
+        crs = 4326
+    )
+    df$geom <- NULL
+
+    sf::st_sf(df, geometry = geometry)
+}
 ```
 
-The `ohsome_query` object was created without an explicit `time`
-parameter. When using functions to create element aggregation queries,
-`time` defaults to the most recent available timestamp in the underlying
-OSHDB.[^1]
+## Metadata
 
-Defining the `time` parameter unlocks the full power of ohsome API by
-giving access to the OSM history. It requires one or more
-<a href="https://docs.ohsome.org/ohsome-api/stable/time.html"
-target="blank">ISO-8601 conform timestring(s)</a>. Here is how to create
-a query for the number of breweries at the first of each month between
-2010 and 2020:
+The metadata endpoint does not require an API key. It provides the
+attribution and the temporal extent of the available OSM data:
 
 ``` r
-ohsome_elements_count(franconia, filter = "craft=brewery", time = "2010/2020/P1M")
+metadata <- request("https://api.heigit.org/ohsome-api/v2/metadata") |>
+    req_perform() |>
+    resp_body_json()
+
+metadata$attribution$text
+#> [1] "© OpenStreetMap contributors"
+metadata$temporalExtent
+#> $start
+#> [1] "2007-10-08T00:00:00Z"
+#> 
+#> $end
+#> [1] "2026-12-02T17:11:09Z"
 ```
 
-Alternatively, we can update the existing `ohsome_query` object `q` with
-the `set_time()` function, pipe [^2] the modified query directly into
-`ohsome_post()` and make a quick visualization with `ggplot2`:
+## Statistics on OSM features
+
+The `stats/features/count`, `stats/features/length` and
+`stats/features/area` endpoints return the count, length or area of
+OpenStreetMap features with given properties, within a given area of
+interest and at given points in time.
+
+Let us request the number of breweries on OSM in the region of Franconia
+at the first of each month between 2010 and 2025. The area of interest
+has to be a single bounding box or a single (MULTI)POLYGON in Well-Known
+Text. Here, we use the `sf` object `franconia` that is included in the
+<a href="https://r-spatial.github.io/mapview/"
+target="blank">mapview</a> package. It contains the polygons of the 37
+districts of the region, which we combine into a single polygon:
 
 ``` r
-library(ggplot2)
+breweries <- ohsome_request("stats/features/count.json", list(
+    aoi = sf::st_as_text(sf::st_union(franconia)),
+    filter = "craft=brewery",
+    time = list(start = "2010-01-01", end = "2025-01-01", interval = "P1M")
+)) |>
+    resp_body_json(simplifyVector = TRUE)
 
-q |> 
-    set_time("2010/2020/P1M") |>
-    ohsome_post() |>
+as_tibble(breweries$result) |>
+    mutate(timestamp = parse_time(timestamp)) |>
     ggplot(aes(x = timestamp, y = value)) +
     geom_line()
 ```
 
-<img src="man/figures/README-pipe-1.svg" width="900" />
+<img src="figures/README-pipe-1.svg" alt="" width="900" />
 
-This is how to query the total number of breweries in all of Franconia.
-But what if we want to aggregate the amount per district? The ohsome API
-provides specific endpoints for different grouped calculations, such as
-aggregation grouped by bounding geometry.
-
-There are several ways to define a query for an aggregation grouped by
-boundary:
-
-The `set_endpoint`function is used to change or append the endpoint path
-of an API request. In this case, we could append `groupBy/boundary` to
-the existing query to the `elements/count` endpoint. The endpoint path
-can either be given as a single string (`/groupBy/boundary`) or as a
-character vector:
-`set_endpoint(q, c("groupBy", "boundary"), append = TRUE)` [^3].
-
-More comfortable, however, is the use of either the grouping argument
-with an elements aggregation function (e.g. 
-`ohsome_elements_count(grouping = "boundary)`) or of the
-`set_grouping()` function to modify an existing query object:
+The ohsome API accepts a single area of interest per request. To get the
+number of breweries per district, send one request per district.
+Densities are calculated from the counts and the areas of the districts:
 
 ``` r
-library(dplyr)
+mittelfranken <- filter(franconia, district == "Mittelfranken")
 
-franconia |> 
-    mutate(id = NAME_ASCI) |>
-    ohsome_elements_count(filter = "craft=brewery", time = "2021-06-01") |>
-    set_grouping("boundary") |>
-    ohsome_post()
-#> Simple feature collection with 37 features and 3 fields
-#> Geometry type: MULTIPOLYGON
-#> Dimension:     XY
-#> Bounding box:  xmin: 8.975926 ymin: 48.8625 xmax: 12.27535 ymax: 50.56422
-#> Geodetic CRS:  WGS 84
-#> First 10 features:
-#>             groupByBoundaryId value  timestamp                       geometry
-#> 1   Bamberg, Kreisfreie Stadt     6 2021-06-01 MULTIPOLYGON (((10.92581 49...
-#> 2  Bayreuth, Kreisfreie Stadt     6 2021-06-01 MULTIPOLYGON (((11.58157 49...
-#> 3    Coburg, Kreisfreie Stadt     0 2021-06-01 MULTIPOLYGON (((10.95355 50...
-#> 4       Hof, Kreisfreie Stadt     1 2021-06-01 MULTIPOLYGON (((11.93067 50...
-#> 5          Bamberg, Landkreis    13 2021-06-01 MULTIPOLYGON (((10.87615 50...
-#> 6         Bayreuth, Landkreis    13 2021-06-01 MULTIPOLYGON (((11.70656 50...
-#> 7           Coburg, Landkreis     6 2021-06-01 MULTIPOLYGON (((10.88654 50...
-#> 8                   Forchheim     8 2021-06-01 MULTIPOLYGON (((11.26376 49...
-#> 9              Hof, Landkreis     4 2021-06-01 MULTIPOLYGON (((11.91989 50...
-#> 10                    Kronach     1 2021-06-01 MULTIPOLYGON (((11.36979 50...
+mittelfranken$breweries <- sapply(sf::st_geometry(mittelfranken), function(aoi) {
+    response <- ohsome_request("stats/features/count.json", list(
+        aoi = sf::st_as_text(aoi),
+        filter = "craft=brewery",
+        time = "2025-01-01"
+    ))
+    resp_body_json(response, simplifyVector = TRUE)$result$value
+})
+
+mittelfranken |>
+    mutate(density = breweries / as.numeric(sf::st_area(geometry)) * 1e6) |>
+    mapview(zcol = "density", layer.name = "Breweries per sqkm")
 ```
 
-If you want your own identifiers for the geometries returned by ohsome,
-your input `sf` object needs a column explicitly named `id`. You can use
-`mutate()` or `rename()` from the
-<a href="https://dplyr.tidyverse.org" target="blank">dplyr</a> package
-to create such a column as in the example below.
+<img src="figures/README-density-1.png" alt="" width="900" />
 
-By default, `ohsome_post()` returns an `sf` object whenever the ohsome
-API is capable of delivering GeoJSON data. This is the case for elements
-extraction queries as well as for aggregations grouped by boundaries.
-
-Thus, you can easily create a choropleth map from the query results. In
-addition, you can set the argument `return_value` to `density`. This
-will modify the endpoint path of the query so that ohsome returns the
-number of breweries per area instead of the absolute value:
+Statistics on features can be grouped by the values of an OSM tag key.
+The response contains the totals of all features matching the filter as
+well as one series of values per group. A bounding box can be given as a
+numeric vector (`xmin`, `ymin`, `xmax`, `ymax`):
 
 ``` r
-franconia |> 
-    mutate(id = NAME_ASCI) |>
-    ohsome_elements_count(filter = "craft=brewery", return_value = "density") |>
-    set_time("2021-06-01") |>
-    set_grouping("boundary") |>
-    ohsome_post() |>
-    mapview(zcol = "value", layer.name = "Breweries per sqkm")
+trees <- ohsome_request("stats/features/count.json", list(
+    aoi = c(8.625, 49.3711, 8.7334, 49.4397),
+    filter = "natural=tree and geometry:point",
+    time = list(start = "2016-01-01", end = "2024-01-01", interval = "P4Y"),
+    groupBy = list(type = "byTag", key = "leaf_type")
+)) |>
+    resp_body_json(simplifyVector = TRUE)
+
+tibble(
+    timestamp = parse_time(trees$result$timestamp),
+    total = trees$result$value,
+    as_tibble(trees$result$group)
+) |>
+    tidyr::pivot_longer(-timestamp, names_to = "group")
+#> # A tibble: 12 × 3
+#>    timestamp           group        value
+#>    <dttm>              <chr>        <int>
+#>  1 2016-01-01 00:00:00 total         1982
+#>  2 2016-01-01 00:00:00 broadleaved   1122
+#>  3 2016-01-01 00:00:00 leafless         0
+#>  4 2016-01-01 00:00:00 needleleaved    33
+#>  5 2020-01-01 00:00:00 total         3133
+#>  6 2020-01-01 00:00:00 broadleaved   2106
+#>  7 2020-01-01 00:00:00 leafless         1
+#>  8 2020-01-01 00:00:00 needleleaved    36
+#>  9 2024-01-01 00:00:00 total         4884
+#> 10 2024-01-01 00:00:00 broadleaved   3269
+#> 11 2024-01-01 00:00:00 leafless         1
+#> 12 2024-01-01 00:00:00 needleleaved    61
 ```
 
-<img src="man/figures/README-density-1.png" width="900" />
+## Statistics on OSM contributions and contributors
 
-#### Extracting OSM elements
+The `stats/contributions/count` endpoint counts contributions (edits) to
+OSM features and the `stats/contributors/count` endpoint counts distinct
+contributors within time bins. Here, we show the number of users editing
+buildings in Nepal before, during and after the earthquake 2015:
 
-The <a
-href="https://docs.ohsome.org/ohsome-api/stable/endpoints.html#elements-extraction"
-target="blank">elements extraction endpoints</a> of the ohsome API allow
-obtaining geometries, bounding boxes or centroids of OSM elements with
-given properties, within given boundaries and at given points in time.
-Together with the elements, you can choose to query for their tags
-and/or their metadata such as the changeset ID, the time of the last
-edit or the version number.
+``` r
+nepal <- ohsome_request("stats/contributors/count.json", list(
+    aoi = c(80.0586, 26.3477, 88.2015, 30.4469),
+    filter = "building=* and geometry:polygon",
+    time = list(start = "2015-03-01", end = "2015-08-01", binSize = "P1M")
+)) |>
+    resp_body_json(simplifyVector = TRUE)
 
-The following query extracts the geometries of buildings within 1000 m
-of Heidelberg main station with their tags. The response is used to
-visualize the buildings and the values of their `building:levels` tag
+as_tibble(nepal$result) |>
+    mutate(across(c(start, end), parse_time))
+#> # A tibble: 5 × 3
+#>   start               end                 value
+#>   <dttm>              <dttm>              <int>
+#> 1 2015-03-01 00:00:00 2015-04-01 00:00:00    84
+#> 2 2015-04-01 00:00:00 2015-05-01 00:00:00  3482
+#> 3 2015-05-01 00:00:00 2015-06-01 00:00:00  3100
+#> 4 2015-06-01 00:00:00 2015-07-01 00:00:00   461
+#> 5 2015-07-01 00:00:00 2015-08-01 00:00:00   186
+```
+
+## Extracting OSM features
+
+The `extraction/features` endpoint extracts OSM features with their
+geometries, tags and metadata.
+
+The following request extracts the buildings within 500 m of Heidelberg
+main station and visualizes the values of their `building:levels` tag
 (if available):
 
 ``` r
-hd_station_1km <- ohsome_boundary("8.67542,49.40347,1000")
+hd_station_500m <- sf::st_point(c(8.67542, 49.40347)) |>
+    sf::st_sfc(crs = 4326) |>
+    sf::st_buffer(500)
 
-ohsome_elements_geometry(
-    boundary = hd_station_1km, 
-    filter = "building=* and type:way", 
-    time = "2021-12-01",
-    properties = "tags", 
-    clipGeometry = FALSE
-) |>
-    ohsome_post() |>
-    transmute(level = factor(`building:levels`)) |>
-    mapview(zcol = "level", lwd = 0, layer.name = "Building level")
+ohsome_extract("extraction/features.parquet", list(
+    aoi = sf::st_as_text(hd_station_500m),
+    filter = "building=* and type:way",
+    time = "2025-01-01"
+)) |>
+    # buildings clipped at the area of interest can be geometry collections
+    sf::st_collection_extract("POLYGON") |>
+    mutate(level = as.numeric(sapply(tags, `[`, "building:levels"))) |>
+    mapview(zcol = "level", lwd = 0, alpha.regions = 1, layer.name = "Building level")
 ```
 
-<img src="man/figures/README-building_levels-1.png" width="900" />
+<img src="figures/README-building_levels-1.png" alt="" width="900" />
 
-Similarly, you can use `ohsome_elements_centroid()` to extract centroids
-of OSM elements and `ohsome_elements_bbox()` for their bounding boxes.
-Note that OSM node elements (with point geometries) are omitted from the
-results if querying for bounding boxes.
-
-#### Extracting the full history of OSM elements
-
-While the elements extraction endpoints provide geometries and
-properties of OSM elements at specific timestamps, results of queries to
-the <a
-href="https://docs.ohsome.org/ohsome-api/v1/endpoints.html#elements-full-history-extraction"
-target="blank">full history endpoints</a> will include all changes to
-matching OSM features with corresponding `validFrom` and `validTo`
-timestamps.
-
-Here, we request the full history of OSM buildings within 1000 m of
-Heidelberg main station, filter for features that still exist and
-visualize all building features with their year of creation:
+With a time range instead of a single timestamp, the endpoint returns
+all versions of the features that were valid within the time range (full
+history). Here, we visualize the year in which the current version of
+each building was created:
 
 ``` r
-meta <- ohsome_get_metadata()
-start <- meta$extractRegion$temporalExtent[1]
-end <- "2023-01-01"
-
-ohsome_elementsFullHistory_geometry(
-    boundary = hd_station_1km,
-    time = c(start, end),
-    filter = "building=* and geometry:polygon", 
-    clipGeometry = FALSE,
-    properties = "metadata"
-) |> 
-    ohsome_post() |>
-    janitor::clean_names() |>
-    group_by(osm_id) |>
-    mutate(year = min(format(valid_from, "%Y"))) |>
-    filter(valid_to == lubridate::ymd(end)) |>
-    mapview(zcol = "year", lwd = 0, layer.name = "Year of Feature Creation")
+ohsome_extract("extraction/features.parquet", list(
+    aoi = sf::st_as_text(hd_station_500m),
+    filter = "building=* and type:way",
+    time = list(start = "2015-01-01", end = "latest")
+)) |>
+    sf::st_collection_extract("POLYGON") |>
+    filter(valid_to_timestamp > Sys.time()) |>
+    mutate(year = as.numeric(format(edit_timestamp, "%Y"))) |>
+    mapview(zcol = "year", lwd = 0, alpha.regions = 1, layer.name = "Year of last edit")
 ```
 
-You may find using `clean_names()` from the
-<a href="https://github.com/sfirke/janitor" target="blank">janitor</a>
-package helpful in order to remove special characters from column names
-in the parsed ohsome API response – just as in the example above.
+<img src="figures/README-buildings-1.png" alt="" width="900" />
 
-### OSM contributions
+## Extracting OSM collections and contributions
 
-#### Aggregating OSM contributions
+The `extraction/collections` and `extraction/collections_members`
+endpoints extract OSM relations that do not represent polygons, such as
+bus routes, either as a whole or as their individual members. The
+`extraction/contributions` endpoint extracts all contributions within a
+time range, including the type of contribution and the tags before the
+edit.
 
-With queries to the ohsome API’s <a
-href="https://docs.ohsome.org/ohsome-api/v1/endpoints.html#contributions-aggregation"
-target="blank">contributions aggregation endpoints</a>, you can get
-counts of the contributions provided by users to OSM. The following code
-requests the number of deletions of man-made objects at the location of
-the hypothetical
-<a href="https://en.wikipedia.org/wiki/Null_Island" target="blank">Null
-Island</a> per year between 2010 and 2020:
+In the following example, we extract all contributions to amenities in
+the Berlin city district of Neukölln in March 2024 and visualize the
+ones that changed tags:
 
 ``` r
-ohsome_contributions_count(
-    boundary = "0,0,10", 
-    filter = "man_made=*", 
-    time = "2010/2020/P1Y",
-    contributionType = "deletion"
-) |>
-    ohsome_post()
-#>    fromTimestamp toTimestamp value
-#> 1     2010-01-01  2011-01-01     0
-#> 2     2011-01-01  2012-01-01     1
-#> 3     2012-01-01  2013-01-01     0
-#> 4     2013-01-01  2014-01-01     0
-#> 5     2014-01-01  2015-01-01     0
-#> 6     2015-01-01  2016-01-01     3
-#> 7     2016-01-01  2017-01-01     1
-#> 8     2017-01-01  2018-01-01     8
-#> 9     2018-01-01  2019-01-01     4
-#> 10    2019-01-01  2020-01-01     4
+neukoelln <- nominatimlite::geo_lite_sf("Berlin Neukoelln", points_only = FALSE)
+
+ohsome_extract("extraction/contributions.parquet", list(
+    aoi = sf::st_as_text(sf::st_union(neukoelln)),
+    filter = "amenity=*",
+    time = list(start = "2024-03-01", end = "2024-04-01")
+)) |>
+    filter(contribution_type %in% c("TAG", "TAG_GEOMETRY")) |>
+    mapview(layer.name = "Amenities with tag changes")
 ```
 
-The `contributionType` parameter is used to filter for specific types of
-contributions (in this case: deletions). If it is not set, any
-contribution is counted. Note that the resulting values apply to time
-intervals defined by a `fromTimestamp` and a `toTimestamp`.
+<img src="figures/README-contribution_extraction-1.png" alt="" width="900" />
 
-#### Extracting OSM contributions
+## Areas of interest
 
-The <a
-href="https://docs.ohsome.org/ohsome-api/v1/endpoints.html#contributions-extraction"
-target="blank">contributions extraction</a> endpoints of the ohsome API
-can be used to extract feature geometries of contributions.
+The ohsome API accepts a single area of interest per request: either a
+bounding box as a numeric vector (`xmin`, `ymin`, `xmax`, `ymax`) or a
+single (MULTI)POLYGON in Well-Known Text, in WGS 84 coordinates. The sf
+package converts most spatial data into these formats:
 
-In the following example, we extract the centroids of all amenities in
-the Berlin city district of Neukölln that have had contributions in
-March 2020. Consequently, we filter for features that have had tags
-changed and visualize their locations:
+- `sf::st_as_text()` converts `sf`/`sfc` geometries into Well-Known
+  Text. Combine multiple geometries with `sf::st_union()` first, or send
+  one request per geometry.
+- `as.numeric(sf::st_bbox(x))` returns the bounding box of any `sf`
+  object.
+- `sf::st_buffer()` turns points into circles, which replace the
+  bounding circles of ohsome API version 1.
+- `sf::st_transform(x, 4326)` converts geometries into WGS 84.
 
-``` r
-nominatimlite::geo_lite_sf("Berlin Neukoelln", points_only = FALSE) |>
-    ohsome_contributions_centroid() |>
-    set_filter("amenity=*") |>
-    set_time("2020-03,2020-04") |>
-    set_properties("contributionTypes") |> 
-    ohsome_post() |>
-    filter(`@tagChange`) |>
-    mapview(layer.name = "Amenities with Tag Changes")
-#> Warning: 60 element(s) with empty geometries omitted.
-```
+## From ohsome functions to ohsome API requests
 
-<img src="man/figures/README-contribution_extraction-1.png" width="900" />
+The following table shows which requests to version 2 of the ohsome API
+replace the functions of ohsome 0.2.2. All requests are `POST` requests
+with a JSON body, except for the metadata request. The statistics
+endpoints return JSON (`.json`) or CSV (`.csv`), the extraction
+endpoints return GeoParquet (`.parquet`).
 
-### OSM users
+| ohsome 0.2.2 | ohsome API v2 |
+|----|----|
+| `ohsome_get_metadata()` | `GET metadata` |
+| `ohsome_elements_count()`, `_length()`, `_area()` | `stats/features/count`, `/length`, `/area` |
+| `ohsome_elements_perimeter()` | not available |
+| `ohsome_contributions_count()` | `stats/contributions/count` |
+| `ohsome_contributions_count(latest = TRUE)` | `stats/currentness/count`, `/length`, `/area` |
+| `ohsome_users_count()` | `stats/contributors/count` |
+| `ohsome_elements_geometry()`, `_bbox()`, `_centroid()` | `extraction/features` with a single timestamp; bounding boxes are included, use `sf::st_centroid()` for centroids |
+| `ohsome_elementsFullHistory_*()` | `extraction/features` with a time range |
+| `ohsome_contributions_geometry()`, `_bbox()`, `_centroid()` | `extraction/contributions` |
+| (relations such as routes as geometry collections) | `extraction/collections`, `extraction/collections_members` |
+| `return_value = "density"` | divide by `sf::st_area()` of the area of interest |
+| `return_value = "ratio"` | send two requests and divide the results |
+| `grouping = "boundary"` | one request per area of interest |
+| `grouping = "key"` or `"type"` | one request per key or type |
+| `grouping = "tag"`, `set_groupByKey()` | `groupBy = list(type = "byTag", key = ...)` |
+| `bpolys`, `bboxes`, `bcircles`, `set_boundary()` | `aoi` (see [Areas of interest](#areas-of-interest)) |
+| `clipGeometry` | `clip` |
+| `properties`, `set_properties()` | not needed; all properties are always returned |
+| `filter2` | not available |
+| `time = "2010/2020/P1Y"` | `time = list(start = "2010-01-01", end = "2020-01-01", interval = "P1Y")` (`binSize` for contributions and contributors) |
+| lists of timestamps (`"2020-01-01,2021-03-01"`) | one request per timestamp |
 
-You can get statistics on the number of users editing specific features
-through the <a
-href="https://docs.ohsome.org/ohsome-api/v1/endpoints.html#users-aggregation"
-target="blank">users aggregation</a> endpoints of the ohsome API.
+Filters can be checked with the `filter/validation` endpoint. For all
+endpoints and their parameters, see the
+<a href="https://docs.ohsome.org/ohsome-api/v2/reference/api.html"
+target="blank">API reference</a>.
 
-Here, we show the number of users editing buildings before, during and
-after the Nepal earthquake 2015:
+## How to cite
 
-``` r
-ohsome_users_count(
-    boundary = "82.3055,6.7576,87.4663,28.7025",
-    filter = "building=* and geometry:polygon",
-    time = "2015-03-01/2015-08-01/P1M"
-) |>
-    ohsome_post()
-#>   fromTimestamp toTimestamp value
-#> 1    2015-03-01  2015-04-01    97
-#> 2    2015-04-01  2015-05-01  3489
-#> 3    2015-05-01  2015-06-01  3103
-#> 4    2015-06-01  2015-07-01   478
-#> 5    2015-07-01  2015-08-01   185
-```
+When using OpenStreetMap history data from the ohsome API in a
+publication, please cite the OSHDB:
 
-### Bounding geometries
+> Raifer, M., Troilo, R., Mocnik, F.-B., & Schott, M. (2021). OSHDB -
+> OpenStreetMap History Data Analysis (0.7.2). Zenodo.
+> <https://doi.org/10.5281/zenodo.5512545>
 
-The ohsome API requires bounding geometries either as bounding polygons
-(`bpolys`), bounding boxes (`bboxes`) or bounding circles (`bcircles`)
-parameters to the query in a textual form (see
-<a href="https://docs.ohsome.org/ohsome-api/stable/boundaries.html"
-target="blank">ohsome API documentation</a>). The ohsome R package uses
-the generic function `ohsome_boundary()` under the hood to make your
-life easier. It accepts a wider range of input geometry formats, while
-guessing the right type of bounding geometry.
+For scientific papers on the analysis of OSM history data, please
+consider to additionally cite the technical paper describing the OSHDB:
 
-As seen above, `sf` objects can be passed into the `boundary` argument
-of `ohsome_query()` and any of its wrapper functions. You can also
-update queries with `set_boundary()`. The `sf` object will be converted
-into GeoJSON and passed into the `bpolys` parameter of the query.
-
-If you wish to aggregate or extract OSM elements on administrative
-boundaries in the `sf` format, you might want to check out packages such
-as <a href="https://github.com/ropensci/rnaturalearth"
-target="blank">rnaturalearth</a>,
-<a href="https://github.com/rspatial/geodata" target="blank">geodata</a>,
-<a href="https://github.com/rspatial/raster" target="blank">raster</a>
-(in particular its `getData()` function),
-<a href="https://gitlab.com/dickoa/rgeoboundaries"
-target="blank">rgeoboundaries</a> or
-<a href="https://github.com/dieghernan/nominatimlite"
-target="blank">nominatimlite</a> for the acquisition of boundary data
-that can be used with `ohsome_boundary()`.
-
-There are also the following methods of `ohsome_boundary()` for other
-classes of input geometry objects:
-
-1.  `bbox` objects created with `st_bbox` are converted into a textual
-    `bboxes` parameter to the query:
-
-``` r
-q <- ohsome_query("users/count") |>
-    set_boundary(sf::st_bbox(franconia))
-
-q$body$bboxes
-#> [1] "8.97592600000002,48.862505,12.2753535,50.5642245"
-```
-
-2.  `matrix` objects created with `sp::bbox()`, `raster::bbox()` or
-    `terra::bbox()` are also converted into a textual `bboxes`
-    parameter. This even applies for matrices created with
-    `osmdata::getbb()` and `tmaptools::bb()`, so that you can
-    comfortably acquire bounding boxes from the Nominatim API:
-
-``` r
-osmdata::getbb("Kigali") |> 
-    ohsome_elements_length(time = "2018/2018-12/P1M", filter = "route=bus") |>
-    ohsome_post()
-#>     timestamp     value
-#> 1  2018-01-01  28251.24
-#> 2  2018-02-01  28251.24
-#> 3  2018-03-01  29103.11
-#> 4  2018-04-01 186645.71
-#> 5  2018-05-01 378185.54
-#> 6  2018-06-01 473065.23
-#> 7  2018-07-01 615801.98
-#> 8  2018-08-01 648385.19
-#> 9  2018-09-01 753618.88
-#> 10 2018-10-01 771239.17
-#> 11 2018-11-01 847337.73
-#> 12 2018-12-01 858886.63
-```
-
-3.  You can pass any `character` object with text in the
-    <a href="https://docs.ohsome.org/ohsome-api/stable/boundaries.html"
-    target="blank">format allowed by the ohsome API</a> to
-    `ohsome_boundary()` – even GeoJSON FeatureCollections. It will
-    automatically detect whether you have passed the definition of
-    `bpolys`, `bboxes` or `bcircles`. It is possible to use `character`
-    vectors where each element represents one geometry:
-
-``` r
-c("Circle 1:8.6528,49.3683,1000", "Circle 2:8.7294,49.4376,1000") |>
-    ohsome_elements_count(filter = "amenity=*", grouping = "boundary", time = 2021) |>
-    ohsome_post()
-#> Simple feature collection with 2 features and 3 fields
-#> Geometry type: POLYGON
-#> Dimension:     XY
-#> Bounding box:  xmin: 8.639026 ymin: 49.35931 xmax: 8.743193 ymax: 49.44659
-#> Geodetic CRS:  WGS 84
-#>   groupByBoundaryId value  timestamp                       geometry
-#> 1          Circle 1    16 2021-01-01 POLYGON ((8.666574 49.36834...
-#> 2          Circle 2    20 2021-01-01 POLYGON ((8.743193 49.43763...
-```
-
-⚠️ While `sf` and `bbox` objects will be automatically transformed to
-WGS 84 if in a different coordinate reference system, coordinates in
-`character` and `matrix` objects always need to be provided as WGS 84.
-
-### Modifying queries
-
-As seen above, existing `ohsome_query` objects can be modified by
-`set_endpoint()`, `set_grouping()`, `set_boundary()` or `set_time()`.
-The latter and other functions such as `set_filter()` are just wrappers
-around the more generic `set_parameters()`. This can be used to modify
-the parameters of a query in any possible way:
-
-``` r
-q <- ohsome_elements_count("8.5992,49.3567,8.7499,49.4371")
-
-q |>
-    set_endpoint("ratio", append = TRUE) |>
-    set_parameters(
-        filter = "building=*", 
-        filter2 = "building=* and building:levels=*",
-        time = "2010/2020/P2Y"
-    ) |>
-    ohsome_post()
-#>    timestamp value value2    ratio
-#> 1 2010-01-01   554      3 0.005415
-#> 2 2012-01-01 10600      7 0.000660
-#> 3 2014-01-01 21005     77 0.003666
-#> 4 2016-01-01 25849    798 0.030872
-#> 5 2018-01-01 29397   1223 0.041603
-#> 6 2020-01-01 31495   1456 0.046230
-```
-
-### Grouping
-
-<a href="https://docs.ohsome.org/ohsome-api/v1/group-by.html"
-target="blank">Grouping endpoints</a> are available for aggregation
-resources and can be used to compute the aggregated results grouped by:
-
-- boundary,
-- key,
-- tag, and
-- type.
-
-In many cases, a grouping by `boundary` can be combined with a grouping
-by `tag`. Some of the grouping endpoints require additional query
-parameters, e.g. `tag` groupings require a `groupByKey` parameter. Not
-all grouping endpoints are available for all aggregation resources –
-please consult the
-<a href="https://docs.ohsome.org/ohsome-api/v1/group-by.html"
-target="blank">ohsome API documentation</a> for details.
-
-You can set the `grouping` argument to any aggregation endpoint wrapper
-function (e.g. `ohsome_elements_count(grouping = c("boundary", "tag"))`)
-or use `set_grouping()` to modify existing query objects.
-
-### Density and ratio requests
-
-Many <a href="https://docs.ohsome.org/ohsome-api/v1/endpoints.html"
-target="blank">aggregation resources</a> have endpoints for requesting
-density (i.e. count, length, perimeter or area of features **per area**)
-or ratios (of OSM elements satisfying a `filter2` to elements satisfying
-a `filter`) instead of or in addition to absolute values.
-
-You can request density or ratio values by setting the `return_value`
-argument to aggregation endpoint wrapper functions (e.g. 
-`ohsome_elements_count(return_value = "density")`). Mind that ratio
-endpoints require an additional `filter2` query parameter. Please
-consult the
-<a href="https://docs.ohsome.org/ohsome-api/v1/endpoints.html"
-target="blank">ohsome API documentation</a> or print
-`names(ohsome_endpoints)` to the console in order to check for the
-availability of specific density and ratio endpoints.
-
-### Dealing with complex API responses
-
-The ohsome API allows grouping aggregate values for various timestamps
-by boundary and tag at the same time. The parsed content of the response
-can be rather complex. In the following case, building feature counts
-for the districts of Franconia at two different timestamps are requested
-– additionally grouped by the building:levels tag. To avoid lots of
-redundant geometries, comma-separated values (instead of GeoJSON) are
-explicitly requested as the response format:
-
-``` r
-building_levels <- franconia |>
-    mutate(id  = NUTS_ID) |>
-    ohsome_elements_count(grouping = c("boundary", "tag"), format = "csv") |>
-    set_filter("building=* and geometry:polygon") |>
-    set_time("2015/2020") |>
-    set_groupByKey("building:levels") |>
-    ohsome_post()
-
-dim(building_levels)
-#> [1]    2 1999
-```
-
-The query results in a confusing data.frame with 1999 columns and 2
-rows. This happens because there is a building count column for each
-combination of boundary polygon and number of levels, while the two
-requested timestamps are in the rows. Fortunately, there is the
-<a href="https://tidyr.tidyverse.org" target="blank">tidyr</a> package
-to do its magic and pivot this table into a long format with one value
-per row:
-
-``` r
-library(tidyr)
-
-building_levels |>
-    pivot_longer(-timestamp, names_to = c("id", "levels"), names_sep = "_")
-#> # A tibble: 3,996 × 4
-#>    timestamp           id    levels            value
-#>    <dttm>              <chr> <chr>             <dbl>
-#>  1 2015-01-01 00:00:00 DE241 remainder          4307
-#>  2 2015-01-01 00:00:00 DE241 building.levels.1  6347
-#>  3 2015-01-01 00:00:00 DE241 building.levels.2  6727
-#>  4 2015-01-01 00:00:00 DE241 building.levels.3  2787
-#>  5 2015-01-01 00:00:00 DE241 building.levels.4   745
-#>  6 2015-01-01 00:00:00 DE241 building.levels.5    96
-#>  7 2015-01-01 00:00:00 DE241 building.levels.6    38
-#>  8 2015-01-01 00:00:00 DE241 building.levels.9     7
-#>  9 2015-01-01 00:00:00 DE241 building.levels.0     0
-#> 10 2015-01-01 00:00:00 DE241 building.levels.7    32
-#> # ℹ 3,986 more rows
-```
-
-## How to cite this package
-
-In order to cite this package in publications, please use the citation
-information provided through `citation("ohsome")`.
+> Raifer, M., Troilo, R., Kowatsch, F., Auer, M., Loos, L., Marx, S.,
+> Przybill, K., Fendrich, S., Mocnik, F.-B., & Zipf, A. (2019). OSHDB: a
+> framework for spatio-temporal analysis of OpenStreetMap history data.
+> *Open Geospatial Data, Software and Standards*, 4(1), 3.
+> <https://doi.org/10.1186/s40965-019-0061-3>
 
 ------------------------------------------------------------------------
-
-[^1]: `ohsome_post` fails on queries created with an undefined `time`
-    parameter unless strict query validation is disabled with
-    `strict = FALSE`.
-
-[^2]: Instead of the new R native pipe `|>` you may choose to use
-    `magrittr`’s `%>%`.
-
-[^3]: The order of the elements in the character vector is critical!
